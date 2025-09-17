@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Image ⇄ PDF Converter — Created by Asad</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Roboto,Arial;margin:0;background:#f7fafc;color:#0f172a}
+    .container{max-width:980px;margin:28px auto;padding:20px;background:white;border-radius:12px;box-shadow:0 6px 18px rgba(2,6,23,0.08)}
+    h1{font-size:20px;margin:0 0 10px}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    .card{flex:1 1 300px;background:#fbfcff;padding:14px;border-radius:10px;border:1px solid #e6eef8}
+    label{display:block;font-size:13px;margin-bottom:6px}
+    input[type=file]{display:block}
+    input,select,button{padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;background:white}
+    button{cursor:pointer}
+    .small{font-size:12px;color:#475569}
+    footer{margin-top:12px;font-size:12px;color:#6b7280}
+    .status{margin-top:10px;font-size:13px}
+    .center{text-align:center}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Image ⇄ PDF Converter — <span id="brand">Created by Asad</span></h1>
+    <div class="row">
+      <div class="card">
+        <h3>1) Images → PDF</h3>
+        <label>Choose JPG / PNG images (multiple allowed)</label>
+        <input id="imgFiles" type="file" accept="image/*" multiple />
+        <label>Target PDF size (KB) — leave empty to skip exact target</label>
+        <input id="targetKB" type="number" placeholder="e.g. 400" />
+        <label>Image quality (0.1 - 1.0) starting value</label>
+        <input id="startQuality" type="number" step="0.05" min="0.1" max="1.0" value="0.9" />
+        <label>Image max width (px) — to reduce PDF size</label>
+        <input id="maxWidth" type="number" value="1200" />
+        <div style="height:8px"></div>
+        <button id="imgToPdfBtn">Convert images → PDF</button>
+        <div class="status" id="status1"></div>
+      </div>
+
+      <div class="card">
+        <h3>2) PDF → Images (JPG)</h3>
+        <label>Choose PDF file</label>
+        <input id="pdfFile" type="file" accept="application/pdf" />
+        <label>Pages to export (e.g. 1 or 1-3 or leave blank = all)</label>
+        <input id="pagesSpec" placeholder="e.g. 1,3,5-6" />
+        <label>JPEG quality (0.1 - 1.0)</label>
+        <input id="pdfToJpgQuality" type="number" step="0.05" min="0.1" max="1.0" value="0.9" />
+        <div style="height:8px"></div>
+        <button id="pdfToJpgBtn">Convert PDF → JPG(s)</button>
+        <div class="status" id="status2"></div>
+      </div>
+
+      <div class="card">
+        <h3>Site Options / Branding</h3>
+        <label>Site owner name (shown on PDF)</label>
+        <input id="ownerName" value="PDF" />
+        <label>Footer text (appears on each PDF page)</label>
+        <input id="footerText" value="Created by Asad" />
+        <label>Add watermark?</label>
+        <select id="watermarkOn">
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+        </select>
+        <div style="height:8px"></div>
+        <button id="saveSettings">Save & Apply</button>
+        <div class="small">Owner will appear on each exported PDF. Footer / watermark help brand files.</div>
+      </div>
+    </div>
+    <footer class="center">Made for your cyber café — Asad. Owner: <span id="ownerLabel">PDF</span></footer>
+  </div>
+
+  <!-- Libraries from CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.7.1/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+
+  <script>
+    const { jsPDF } = window.jspdf;
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+
+    const status1 = document.getElementById('status1');
+    const status2 = document.getElementById('status2');
+    const ownerInput = document.getElementById('ownerName');
+    const footerInput = document.getElementById('footerText');
+    const watermarkOn = document.getElementById('watermarkOn');
+
+    document.getElementById('saveSettings').addEventListener('click', ()=>{
+      document.getElementById('brand').textContent = footerInput.value || 'Created by Asad';
+      document.getElementById('ownerLabel').textContent = ownerInput.value || 'PDF';
+      alert('Settings applied');
+    });
+
+    function readFileAsDataURL(file){
+      return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(file)});
+    }
+
+    async function imagesToPdf(files, targetKB, startQuality, maxWidth){
+      status1.textContent = 'Preparing...';
+      const imgDataList = [];
+      for (let f of files){
+        const dataUrl = await readFileAsDataURL(f);
+        const img = await loadImage(dataUrl);
+        // resize if too wide
+        const scale = Math.min(1, maxWidth / img.width);
+        const w = Math.round(img.width * scale);
+        const h = Math.round(img.height * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d'); ctx.drawImage(img,0,0,w,h);
+        imgDataList.push({canvas});
+      }
+
+      // iterative quality reduction to meet target size
+      let quality = startQuality || 0.9;
+      let attempt=0; let blob=null; let pdfName='converted_by_asad.pdf';
+      while(attempt<12){
+        const doc = new jsPDF({unit:'pt',format:'a4'});
+        for (let i=0;i<imgDataList.length;i++){
+          const c = imgDataList[i].canvas;
+          const pageW = doc.internal.pageSize.getWidth();
+          const pageH = doc.internal.pageSize.getHeight();
+          // fit image into page while keeping aspect
+          const ratio = Math.min(pageW / c.width, pageH / c.height);
+          const dw = c.width * ratio; const dh = c.height * ratio;
+          const imgData = c.toDataURL('image/jpeg', quality);
+          doc.addImage(imgData, 'JPEG', (pageW-dw)/2, (pageH-dh)/2 - 10, dw, dh);
+          // footer
+          const owner = ownerInput.value || 'PDF';
+          const footer = footerInput.value || 'Created by Asad';
+          doc.setFontSize(8);
+          doc.text(owner + ' • ' + footer, 40, pageH - 20);
+          if (watermarkOn.value === 'yes'){
+            doc.setTextColor(150);
+            doc.setFontSize(30);
+            doc.text(footer, pageW/2 - 80, pageH/2, {angle:-30,opacity:0.2});
+            doc.setTextColor(0);
+          }
+          if (i < imgDataList.length-1) doc.addPage();
+        }
+        const uint8 = doc.output('arraybuffer');
+        blob = new Blob([uint8], {type:'application/pdf'});
+        const sizeKB = Math.round(blob.size/1024);
+        status1.textContent = `Attempt ${attempt+1}: quality=${quality.toFixed(2)} → ${sizeKB} KB`;
+        if (!targetKB || sizeKB <= targetKB) break;
+        // reduce quality and maybe downscale more
+        quality = Math.max(0.15, quality * 0.75);
+        // also downscale canvases if quality low but still big
+        if (quality < 0.3){
+          for (let obj of imgDataList){
+            const c = obj.canvas;
+            const nc = document.createElement('canvas');
+            nc.width = Math.round(c.width * 0.85); nc.height = Math.round(c.height * 0.85);
+            nc.getContext('2d').drawImage(c,0,0,nc.width,nc.height);
+            obj.canvas = nc;
+          }
+        }
+        attempt++;
+        await new Promise(r=>setTimeout(r,150));
+      }
+      // save
+      saveAs(blob, pdfName);
+      status1.textContent += ' — Done. Saved as ' + pdfName;
+    }
+
+    function loadImage(dataUrl){
+      return new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=dataUrl});
+    }
+
+    document.getElementById('imgToPdfBtn').addEventListener('click', async ()=>{
+      const files = document.getElementById('imgFiles').files;
+      if (!files || files.length===0){ alert('Select image files first'); return; }
+      const targetKB = parseInt(document.getElementById('targetKB').value) || null;
+      const startQuality = parseFloat(document.getElementById('startQuality').value) || 0.9;
+      const maxWidth = parseInt(document.getElementById('maxWidth').value) || 1200;
+      try{ await imagesToPdf(files, targetKB, startQuality, maxWidth); }
+      catch(e){ console.error(e); status1.textContent = 'Error: ' + e.message; }
+    });
+
+    // PDF -> JPG function (renders pages using pdf.js)
+    function parsePagesSpec(spec, total){
+      if (!spec) return Array.from({length: total}, (_,i)=>i+1);
+      const parts = spec.split(',').map(s=>s.trim());
+      const pages = new Set();
+      for (let p of parts){
+        if (p.includes('-')){
+          const [a,b] = p.split('-').map(x=>parseInt(x,10));
+          for (let k=Math.max(1,a); k<=Math.min(total,b); k++) pages.add(k);
+        } else {
+          const n = parseInt(p,10); if (!isNaN(n) && n>=1 && n<=total) pages.add(n);
+        }
+      }
+      return Array.from(pages).sort((a,b)=>a-b);
+    }
+
+    document.getElementById('pdfToJpgBtn').addEventListener('click', async ()=>{
+      const f = document.getElementById('pdfFile').files[0];
+      if (!f){ alert('Select a PDF file'); return; }
+      status2.textContent = 'Loading PDF...';
+      const arrayBuf = await f.arrayBuffer();
+      const loadingTask = pdfjsLib.getDocument({data: arrayBuf});
+      const pdf = await loadingTask.promise;
+      const total = pdf.numPages;
+      const spec = document.getElementById('pagesSpec').value;
+      const pages = parsePagesSpec(spec, total);
+      const quality = parseFloat(document.getElementById('pdfToJpgQuality').value) || 0.9;
+      const zip = new JSZip();
+      for (let pnum of pages){
+        status2.textContent = `Rendering page ${pnum} / ${total}...`;
+        const page = await pdf.getPage(pnum);
+        const viewport = page.getViewport({scale:1.5});
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width; canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        await page.render({canvasContext:ctx,viewport}).promise;
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const blob = dataURLtoBlob(dataUrl);
+        zip.file(`page-${pnum}.jpg`, blob);
+      }
+      const content = await zip.generateAsync({type:'blob'});
+      saveAs(content, f.name.replace(/\.pdf$/i,'') + '-pages.zip');
+      status2.textContent = 'Done — downloaded ZIP with JPG(s)';
+    });
+
+    function dataURLtoBlob(dataurl){
+      const arr = dataurl.split(',');
+      const mime = arr[0].match(/:(.*?);/)[1];
+      const bstr = atob(arr[1]);
+      let n = bstr.length; const u8 = new Uint8Array(n);
+      while(n--) u8[n] = bstr.charCodeAt(n);
+      return new Blob([u8], {type:mime});
+    }
+
+    // small helper to save
+    function saveAs(blob, name){
+      saveAsFile(blob, name);
+    }
+    function saveAsFile(blob, name){
+      try{ window.saveAs(blob, name);}catch(e){ const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),60000); }
+    }
+
+  </script>
+</body>
+</html>
